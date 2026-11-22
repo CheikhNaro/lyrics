@@ -1,5 +1,9 @@
 # ✨ lyrics
-Lyrics in your terminal
+Lyrics that don't look like shii in your terminal
+
+
+https://github.com/user-attachments/assets/f3558c07-5c9e-4330-84ca-b0b973975671
+
 
 # ❔ installation
 ```bash
