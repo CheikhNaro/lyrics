@@ -16,8 +16,10 @@ PY="${LYR_PYTHON:-python3}"
 install_shell_snippet() {
     local rc="$1"
     local snippet="$2"
-    local begin="# >>> lyr launcher >>>"
-    local end="# <<< lyr launcher <<<"
+    local begin="# >>> lyrics launcher >>>"
+    local end="# <<< lyrics launcher <<<"
+    local legacy_begin="# >>> lyr launcher >>>"
+    local legacy_end="# <<< lyr launcher <<<"
 
     [[ -n "$rc" ]] || return 0
     mkdir -p "$(dirname "$rc")"
@@ -26,7 +28,11 @@ install_shell_snippet() {
     if grep -qF "$begin" "$rc" 2>/dev/null; then
         local tmp
         tmp="$(mktemp)"
-        awk -v b="$begin" -v e="$end" -v snip="$snippet" '
+        awk -v b="$begin" -v e="$end" -v snip="$snippet" \
+            -v lb="$legacy_begin" -v le="$legacy_end" '
+            $0 == lb { legacy=1; next }
+            $0 == le { legacy=0; next }
+            legacy   { next }
             $0 == b { blk=1; print b; print snip; next }
             $0 == e { blk=0; print e; next }
             !blk    { print }
@@ -42,13 +48,13 @@ install_shell_snippet() {
 }
 
 install_aliases() {
-    local sh_func="lyr() { \"$SELF\" \"\$@\"; }"
-    local csh_alias="alias lyr '\"$SELF\"'"
-    local fish_func="function lyr; \"$SELF\" \$argv; end"
-    local nu_func="def lyr [...args] { ^\"$SELF\" ...\$args }"
-    local xonsh_alias="aliases['lyr'] = ['$SELF']"
-    local elvish_func="fn lyr {|@args| e:\"$SELF\" \$@args }"
-    local pwsh_func="function lyr { & \"$SELF\" @args }"
+    local sh_func="lyrics() { \"$SELF\" \"\$@\"; }"
+    local csh_alias="alias lyrics '\"$SELF\"'"
+    local fish_func="function lyrics; \"$SELF\" \$argv; end"
+    local nu_func="def lyrics [...args] { ^\"$SELF\" ...\$args }"
+    local xonsh_alias="aliases['lyrics'] = ['$SELF']"
+    local elvish_func="fn lyrics {|@args| e:\"$SELF\" \$@args }"
+    local pwsh_func="function lyrics { & \"$SELF\" @args }"
 
     # 1. POSIX / Bourne / Korn / Almquist shells (bash, zsh, ksh, dash, sh, osh)
     install_shell_snippet "$HOME/.bashrc" "$sh_func"
