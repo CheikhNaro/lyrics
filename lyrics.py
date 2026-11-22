@@ -29,7 +29,7 @@ from dataclasses import dataclass
 try:
     import tomllib
 except ImportError:
-    sys.exit("lyr: needs Python 3.11 or newer")
+    sys.exit("lyrics: needs Python 3.11 or newer")
 
 try:
     from PIL import Image, ImageDraw, ImageFont
@@ -46,7 +46,7 @@ except Exception:
     HAVE_MUTAGEN = False
 
 __version__ = "1.1.0"
-APP = "lyr"
+APP = "lyrics"
 UA = f"{APP}/{__version__} (terminal lyrics viewer)"
 CACHE_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), APP)
 ART_DIR = os.path.join(CACHE_DIR, "art")
@@ -1612,8 +1612,8 @@ class UI:
 EPILOG = """\
 inside the app:  press ? for the controls (theme, size, position, font, image mode, timing).
                  press r to re-search (local first), R to force lrclib (skips local sources).
-files:           ~/.config/lyr/config.toml  your saved settings
-                 ~/.cache/lyr/              downloaded lyrics and cover art
+files:           ~/.config/lyrics/config.toml  your saved settings
+                 ~/.cache/lyrics/              downloaded lyrics and cover art
 lyrics order:    .lrc next to the song file, lyrics embedded in the file (mutagen, or the
                  player's own metadata), then lrclib.net.  Pressing R skips straight to
                  lrclib and re-downloads (ignoring the cache) for the current track.
@@ -1682,9 +1682,9 @@ def main():
     args = ap.parse_args()
 
     if not shutil.which("playerctl"):
-        sys.exit("lyr: playerctl not found. Install it with: sudo pacman -S playerctl")
+        sys.exit("lyrics: playerctl not found. Install it with: sudo pacman -S playerctl")
     if not (sys.stdout.isatty() and sys.stdin.isatty()):
-        sys.exit("lyr: needs an interactive terminal")
+        sys.exit("lyrics: needs an interactive terminal")
     threading.Thread(target=prune_cache, daemon=True).start()
 
     if args.reset_settings:

@@ -3,23 +3,21 @@ set -euo pipefail
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 HERE="$(dirname "$SELF")"
-LYR_PY="$HERE/lyr.py"
+LYRICS_PY="$HERE/lyrics.py"
 
-if [[ ! -f "$LYR_PY" ]]; then
-    echo "lyr-launcher: cannot find lyr.py next to $SELF" >&2
+if [[ ! -f "$LYRICS_PY" ]]; then
+    echo "lyrics-launcher: cannot find lyrics.py next to $SELF" >&2
     exit 1
 fi
 
-VENV_DIR="${LYR_VENV:-${XDG_DATA_HOME:-$HOME/.local/share}/lyr/venv}"
-PY="${LYR_PYTHON:-python3}"
+VENV_DIR="${LYRICS_VENV:-${XDG_DATA_HOME:-$HOME/.local/share}/lyrics/venv}"
+PY="${LYRICS_PYTHON:-python3}"
 
 install_shell_snippet() {
     local rc="$1"
     local snippet="$2"
     local begin="# >>> lyrics launcher >>>"
     local end="# <<< lyrics launcher <<<"
-    local legacy_begin="# >>> lyr launcher >>>"
-    local legacy_end="# <<< lyr launcher <<<"
 
     [[ -n "$rc" ]] || return 0
     mkdir -p "$(dirname "$rc")"
@@ -28,11 +26,7 @@ install_shell_snippet() {
     if grep -qF "$begin" "$rc" 2>/dev/null; then
         local tmp
         tmp="$(mktemp)"
-        awk -v b="$begin" -v e="$end" -v snip="$snippet" \
-            -v lb="$legacy_begin" -v le="$legacy_end" '
-            $0 == lb { legacy=1; next }
-            $0 == le { legacy=0; next }
-            legacy   { next }
+        awk -v b="$begin" -v e="$end" -v snip="$snippet" '
             $0 == b { blk=1; print b; print snip; next }
             $0 == e { blk=0; print e; next }
             !blk    { print }
@@ -91,17 +85,17 @@ install_aliases() {
 install_aliases
 
 if ! command -v "$PY" >/dev/null 2>&1; then
-    echo "lyr-launcher: $PY not found. Install Python 3.11+." >&2
+    echo "lyrics-launcher: $PY not found. Install Python 3.11+." >&2
     exit 1
 fi
 
 if ! "$PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'; then
-    echo "lyr-launcher: lyr needs Python 3.11 or newer ($PY is $( "$PY" -V 2>&1 ))." >&2
+    echo "lyrics-launcher: lyrics needs Python 3.11 or newer ($PY is $( "$PY" -V 2>&1 ))." >&2
     exit 1
 fi
 
 if [[ ! -x "$VENV_DIR/bin/python" ]]; then
-    echo "lyr-launcher: creating venv in $VENV_DIR" >&2
+    echo "lyrics-launcher: creating venv in $VENV_DIR" >&2
     mkdir -p "$(dirname "$VENV_DIR")"
     "$PY" -m venv --system-site-packages "$VENV_DIR"
 fi
@@ -124,13 +118,13 @@ fi
 if [[ "$needs_install" -eq 1 ]]; then
     "$VPY" -m pip install --quiet --upgrade pip >/dev/null 2>&1 || true
     if [[ -f "$REQ" ]]; then
-        echo "lyr-launcher: installing requirements from $REQ" >&2
+        echo "lyrics-launcher: installing requirements from $REQ" >&2
         "$VPY" -m pip install --quiet -r "$REQ"
     else
-        echo "lyr-launcher: installing default requirements (Pillow, mutagen)" >&2
+        echo "lyrics-launcher: installing default requirements (Pillow, mutagen)" >&2
         "$VPY" -m pip install --quiet Pillow mutagen
     fi
     touch "$STAMP"
 fi
 
-exec "$VPY" "$LYR_PY" "$@"
+exec "$VPY" "$LYRICS_PY" "$@"
