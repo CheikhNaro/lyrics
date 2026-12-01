@@ -45,7 +45,7 @@ try:
 except Exception:
     HAVE_MUTAGEN = False
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 APP = "lyrics"
 UA = f"{APP}/{__version__} (terminal lyrics viewer)"
 CACHE_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), APP)
@@ -225,6 +225,7 @@ def detect_text_sizing(mode: str) -> bool:
 TS_RE = re.compile(r"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")
 OFFSET_RE = re.compile(r"^\[offset:\s*([+-]?\d+)\]", re.I)
 ENH_RE = re.compile(r"<\d{1,3}:\d{2}(?:[.:]\d{1,3})?>")
+WORD_TS_RE = re.compile(r"<(\d{1,3}):(\d{2}(?:[.:]\d{1,3})?)>\s*([^<]*)")
 
 
 @dataclass
@@ -233,9 +234,12 @@ class Lyrics:
     synced: bool
     source: str
     instrumental: bool = False
+    words: list | None = None
 
 
-def parse_lrc(text: str) -> list:
+def parse_lrc_full(text: str) -> list:
+    """Like parse_lrc, but keeps the raw text of each line (with the enhanced
+    <mm:ss> word tags) so karaoke mode can use the exact per-word timing."""
     out, offset = [], 0.0
     for raw in text.splitlines():
         raw = raw.strip()
@@ -253,17 +257,93 @@ def parse_lrc(text: str) -> list:
             pos = m.end()
         if not stamps:
             continue
-        txt = ENH_RE.sub("", raw[pos:]).strip()
+        body = raw[pos:].strip()
+        txt = ENH_RE.sub("", body).strip()
         for t in stamps:
-            out.append((max(0.0, t - offset), txt))
+            out.append((max(0.0, t - offset), txt, body))
     out.sort(key=lambda x: x[0])
     tidy = []
-    for t, txt in out:
+    for t, txt, body in out:
         txt = txt or "♪"
         if txt == "♪" and tidy and tidy[-1][1] == "♪":
             continue
-        tidy.append((t, txt))
+        tidy.append((t, txt, body))
     return tidy
+
+
+def parse_lrc(text: str) -> list:
+    return [(t, txt) for t, txt, _ in parse_lrc_full(text)]
+
+
+VOWELS_RE = re.compile(r"[aeiouy]+", re.I)
+SYL_TIME = 0.22  # seconds per sung syllable (typical pop pace)
+
+
+def syllables(word: str) -> int:
+    """Rough syllable count: vowel groups for Latin text, one per character
+    for CJK (each kana/kanji is roughly one sung beat)."""
+    wide = sum(1 for c in word if unicodedata.east_asian_width(c) in "WF")
+    if wide:
+        return wide
+    plain = unicodedata.normalize("NFKD", word)
+    plain = "".join(c for c in plain if not unicodedata.combining(c))
+    return max(1, len(VOWELS_RE.findall(plain)))
+
+
+def split_tokens(text: str) -> list:
+    """Splits on spaces; long runs of CJK (no spaces) become chunks of ~3 chars
+    so they also show up word by word."""
+    out = []
+    for tok in text.split():
+        wide = sum(1 for c in tok if unicodedata.east_asian_width(c) in "WF")
+        if wide > 4:
+            n = -(-len(tok) // 3)  # chunks of ~3 chars, evenly sized
+            cuts = [round(i * len(tok) / n) for i in range(n + 1)]
+            out.extend(tok[a:b] for a, b in zip(cuts, cuts[1:]))
+        else:
+            out.append(tok)
+    return out
+
+
+def _word_time(minutes: str, seconds: str) -> float:
+    return int(minutes) * 60 + float(seconds.replace(":", "."))
+
+
+def line_words(start: float, nxt: float, text: str, raw: str = "") -> list:
+    """(start_time, word) pairs for one line. Exact per-word tags win;
+    otherwise the words are spread over the line, weighted by syllables."""
+    timed = []
+    for mm, ss, chunk in WORD_TS_RE.findall(raw):
+        t = _word_time(mm, ss)
+        timed.extend((t, piece) for piece in split_tokens(chunk))
+    if timed:
+        return timed
+    tokens = split_tokens(text)
+    if not tokens:
+        return []
+    gap = max(0.1, nxt - start)
+    syl = [syllables(w) for w in tokens]
+    total = sum(syl) or len(tokens)
+    est = 0.3 + SYL_TIME * total
+    # singers usually stretch a line over most of its slot, but not over a
+    # long instrumental that follows it
+    sung = max(est, min(0.75 * gap, 1.6 * est))
+    sung = max(0.1, min(sung, gap - 0.15))
+    out, done = [], 0
+    for k, w in enumerate(tokens):
+        out.append((start + sung * done / total, w))
+        done += syl[k]
+    return out
+
+
+def build_karaoke(lines: list, bodies: list | None = None) -> list:
+    """Per-line word timings, aligned with `lines`."""
+    out = []
+    for i, (t, text) in enumerate(lines):
+        nxt = lines[i + 1][0] if i + 1 < len(lines) else t + 5.0
+        raw = bodies[i] if bodies and i < len(bodies) else ""
+        out.append(line_words(t, nxt, text, raw))
+    return out
 
 
 def plain_to_lines(text: str, length: float) -> list:
@@ -284,10 +364,13 @@ def plain_to_lines(text: str, length: float) -> list:
 def text_to_lyrics(text: str, length: float, source: str) -> Lyrics | None:
     if not text.strip():
         return None
-    lines = parse_lrc(text)
-    if len(lines) >= 3:
-        return Lyrics(lines, True, source)
-    return Lyrics(plain_to_lines(text, length), False, source)
+    full = parse_lrc_full(text)
+    if len(full) >= 3:
+        lines = [(t, txt) for t, txt, _ in full]
+        bodies = [body for _, _, body in full]
+        return Lyrics(lines, True, source, words=build_karaoke(lines, bodies))
+    lines = plain_to_lines(text, length)
+    return Lyrics(lines, False, source, words=build_karaoke(lines))
 
 
 def http_json(url: str):
@@ -352,13 +435,16 @@ def lrclib_lookup(artist: str, title: str, album: str, dur: float):
 
 def from_lrclib(data: dict, length: float):
     if data.get("syncedLyrics"):
-        lines = parse_lrc(data["syncedLyrics"])
-        if lines:
-            return Lyrics(lines, True, "lrclib")
+        full = parse_lrc_full(data["syncedLyrics"])
+        if full:
+            lines = [(t, txt) for t, txt, _ in full]
+            bodies = [body for _, _, body in full]
+            return Lyrics(lines, True, "lrclib", words=build_karaoke(lines, bodies))
     if data.get("instrumental"):
         return Lyrics([], False, "lrclib", instrumental=True)
     if data.get("plainLyrics"):
-        return Lyrics(plain_to_lines(data["plainLyrics"], length), False, "lrclib")
+        lines = plain_to_lines(data["plainLyrics"], length)
+        return Lyrics(lines, False, "lrclib", words=build_karaoke(lines))
     return None
 
 
@@ -840,6 +926,7 @@ class ImageText:
     def __init__(self, font_info: FontInfo):
         self.fi = font_info
         self.cache = {}
+        self.kcache = {}
         self.next_id = 1000
         self.sig = None
         self.lyr_ref = None
@@ -849,8 +936,10 @@ class ImageText:
         self.align = "center"
 
     def flush(self) -> str:
-        seq = "".join(f"\x1b_Ga=d,d=I,i={iid},q=2\x1b\\" for iid in self.cache.values())
+        ids = list(self.cache.values()) + list(self.kcache.values())
+        seq = "".join(f"\x1b_Ga=d,d=I,i={iid},q=2\x1b\\" for iid in ids)
         self.cache.clear()
+        self.kcache.clear()
         self.sig = None
         return seq
 
@@ -900,6 +989,103 @@ class ImageText:
             out.append(f"\x1b_G{head};{c}\x1b\\")
         self.cache[key] = iid
         return iid
+
+    def _karaoke_layout(self, words, font, max_w):
+        """Words placed on rows (index, word, x, width) that fit max_w pixels."""
+        space = int(font.getlength(" "))
+        rows, row, x = [], [], 0
+        for wi, (_, word) in enumerate(words):
+            ww = int(font.getlength(word))
+            gap = space if row else 0
+            if row and x + gap + ww > max_w:
+                rows.append(row)
+                row, x, gap = [], 0, 0
+            row.append((wi, word, x + gap, ww))
+            x += gap + ww
+        if row:
+            rows.append(row)
+        return rows, x
+
+    def draw_karaoke(self, ui, lyr, pos, dt, W, H, a_top, a_bot, c1, c2) -> str:
+        """The current line as a picture: sung words in the accent colour, the
+        word being sung highlighted, the rest grey."""
+        if not lyr.words or not lyr.lines:
+            return ""
+        times = [t for t, _ in lyr.lines]
+        idx = bisect.bisect_right(times, pos) - 1
+        idx = max(0, min(idx, len(lyr.lines) - 1))
+        words = lyr.words[idx] if idx < len(lyr.words) else []
+        if not words:
+            return ""
+        wtimes = [t for t, _ in words]
+        cur = bisect.bisect_right(wtimes, pos) - 1
+
+        cwf, chf = cell_px() or (10.0, 21.0)
+        cw, ch = int(round(cwf)) or 10, int(round(chf)) or 21
+        font_px = int(ch * IMG_SCALE[ui.size - 1])
+        max_w = max(16, int(W * cw * (0.84 if ui.align == "center" else 0.78)))
+        font = ImageFont.truetype(self.fi.path, font_px, index=self.fi.index)
+        rows, width = self._karaoke_layout(words, font, max_w)
+        if not rows:
+            return ""
+        line_h = int(font_px * 1.32)
+        height = max(1, len(rows) * line_h)
+
+        key = (
+            id(lyr),
+            idx,
+            cur,
+            width,
+            height,
+            font_px,
+            max_w,
+            self.fi.path,
+            self.fi.index,
+            tuple(c1),
+            tuple(c2),
+        )
+        out = []
+        iid = self.kcache.get(key)
+        if iid is None:
+            img = Image.new("RGBA", (max(1, width), height), (0, 0, 0, 0))
+            d = ImageDraw.Draw(img)
+            last = max(1, len(words) - 1)
+            for ri, row in enumerate(rows):
+                for wi, word, x, _ in row:
+                    if wi < cur:
+                        col = mix(c1, c2, wi / last)
+                    elif wi == cur:
+                        col = mix(c2, (255, 255, 255), 0.55)
+                    else:
+                        col = gray(0.4)
+                    d.text((x, ri * line_h), word, font=font, fill=col + (255,))
+            buf = io.BytesIO()
+            img.save(buf, "PNG", compress_level=1)
+            b64 = base64.standard_b64encode(buf.getvalue()).decode()
+            iid = self.next_id
+            self.next_id += 1
+            chunks = [b64[k : k + 4096] for k in range(0, len(b64), 4096)] or [""]
+            for n, c in enumerate(chunks):
+                more = 1 if n < len(chunks) - 1 else 0
+                head = f"a=t,f=100,i={iid},q=2,m={more}" if n == 0 else f"m={more}"
+                out.append(f"\x1b_G{head};{c}\x1b\\")
+            self.kcache[key] = iid
+            if len(self.kcache) > 60:
+                for k in list(self.kcache)[: len(self.kcache) - 30]:
+                    old = self.kcache.pop(k)
+                    out.append(f"\x1b_Ga=d,d=I,i={old},q=2\x1b\\")
+
+        area_top, area_bot = a_top * ch, a_bot * ch
+        ax = max(0, (W * cw - width) // 2)
+        ay = int((area_top + area_bot - height) / 2)
+        ay = max(area_top, min(ay, max(area_top, area_bot - height)))
+        row_i, yo = divmod(ay, ch)
+        col, xo = divmod(ax, cw)
+        out.append(
+            f"\x1b[{row_i + 1};{col + 1}H\x1b_Ga=p,i={iid},p=1,"
+            f"x=0,y=0,w={width},h={height},X={xo},Y={yo},z=0,C=1,q=2\x1b\\"
+        )
+        return "".join(out)
 
     def draw(self, ui, lyr, pos, dt, W, H, a_top, a_bot, c1, c2) -> str:
         out = []
@@ -1033,6 +1219,7 @@ class UI:
         img_reason: str = "",
         gfx: bool = False,
         font_spec: str = DEFAULT_FONT,
+        karaoke: bool = False,
     ):
         self.st = st
         self.gfx = gfx
@@ -1042,6 +1229,7 @@ class UI:
         self.img = img
         self.img_reason = img_reason
         self.font_spec = font_spec
+        self.karaoke = bool(karaoke)
         self.want_image = bool(image)
         self.mode = "image" if (image and img) else "text"
         self.help = False
@@ -1131,6 +1319,7 @@ class UI:
             "size": self.size,
             "image": self.want_image,
             "font": self.font_spec,
+            "karaoke": self.karaoke,
         }
 
     def save(self):
@@ -1229,6 +1418,11 @@ class UI:
                 self.align = ALIGNS[(ALIGNS.index(self.align) + 1) % len(ALIGNS)]
                 self._lyr = None
                 self.toast("Lyrics position: " + self.align)
+            elif key == "K":
+                self.karaoke = not self.karaoke
+                self._lyr = None
+                self._lay = None
+                self.toast("Karaoke mode " + ("on · word by word" if self.karaoke else "off"))
             elif key == "i":
                 if self.mode == "image":
                     self.mode, self._img_cleanup, self._lyr = "text", True, None
@@ -1274,6 +1468,7 @@ class UI:
             ("a", "Move lyrics: centre / left / right", self.align),
             ("+  -", "Make lyrics bigger / smaller", f"{self.size} of {MAX_SIZE}"),
             ("f", "Choose the lyrics font (image mode)", self.current_font()),
+            ("K", "Karaoke mode: one line, word by word", "on" if self.karaoke else "off"),
             ("i", "Draw lyrics as pictures (smoother, nicer font)", img_now),
             ("[", "Lyrics too late?  Show them sooner", ""),
             ("]", "Lyrics too early?  Show them later", ""),
@@ -1440,14 +1635,26 @@ class UI:
         else:
             drawing = True
             used_img = False
-            if self.mode == "image" and self.img:
+            if self.karaoke:
+                if self.mode == "image" and self.img:
+                    try:
+                        img_seq = self.img.draw_karaoke(
+                            self, lyr, pos, dt, W, H, a_top, a_bot, c1, c2
+                        )
+                        used_img = bool(img_seq)
+                    except Exception as e:
+                        self.mode, self._img_cleanup, self._lyr = "text", True, None
+                        self.toast(f"image mode failed ({type(e).__name__}: {e})", 8)
+                if not used_img:
+                    self.draw_karaoke(rows, W, H, lyr, pos, dt, a_top, a_bot, a_h, c1, c2)
+            elif self.mode == "image" and self.img:
                 try:
                     img_seq = self.img.draw(self, lyr, pos, dt, W, H, a_top, a_bot, c1, c2)
                     used_img = True
                 except Exception as e:
                     self.mode, self._img_cleanup, self._lyr = "text", True, None
                     self.toast(f"image mode failed ({type(e).__name__}: {e})", 8)
-            if not used_img:
+            if not used_img and not self.karaoke:
                 self.draw_lyrics(rows, W, H, lyr, pos, dt, a_top, a_bot, a_h, c1, c2)
         if not drawing:
             self._lyr = None
@@ -1515,6 +1722,72 @@ class UI:
             out.append("".join(gseq))
         out.append("\x1b[?2026l")
         return "".join(out)
+
+    def draw_karaoke(self, rows, W, H, lyr, pos, dt, a_top, a_bot, a_h, c1, c2):
+        """Karaoke view: the current line only, with sung words in the accent
+        colour, the current word highlighted and the rest dimmed."""
+        lines = lyr.lines
+        if not lines:
+            return
+        times = [t for t, _ in lines]
+        idx = bisect.bisect_right(times, pos) - 1
+        idx = max(0, min(idx, len(lines) - 1))
+        words = lyr.words[idx] if lyr.words and idx < len(lyr.words) else []
+        s = self.size if self.proto else 1
+        if not words:
+            text = trunc(lines[idx][1], W - 4)
+            r = a_top + a_h // 2
+            if a_top <= r < a_bot:
+                rows[r] = " " * self.pad(W, wcw(text)) + fg(gray(0.6)) + text + RESET
+            return
+        wtimes = [t for t, _ in words]
+        cur = bisect.bisect_right(wtimes, pos) - 1
+        avail = W - 4 if self.align == "center" else W - 2 * max(4, W // 14)
+        wrapw = max(6, avail // s if s > 1 else avail)
+        placed, row, x = [], [], 0
+        for wi, (_, word) in enumerate(words):
+            ww = wcw(word)
+            gap = 1 if row else 0
+            if row and x + gap + ww > wrapw:
+                placed.append(row)
+                row, x, gap = [], 0, 0
+            row.append((wi, word, x + gap, ww))
+            x += gap + ww
+        if row:
+            placed.append(row)
+        last = max(1, len(words) - 1)
+        total = len(placed)
+        center = a_top + (a_h - 1) / 2.0
+        top = int(round(center - (total * s - 1) / 2.0))
+
+        def scaled(text):
+            if s <= 1:
+                return text
+            return "".join(f"\x1b]66;s={s};{ch}\x07" for ch in text)
+
+        for ri, row in enumerate(placed):
+            r = top + ri * s
+            if r < a_top or r + s > a_bot:
+                continue
+            row_w = row[-1][2] + row[-1][3]
+            buf, at = [], 0
+            for wi, word, wx, ww in row:
+                if wx > at:
+                    buf.append(scaled(" " * (wx - at)))
+                if wi < cur:
+                    code = fg(mix(c1, c2, wi / last))
+                elif wi == cur:
+                    code = fg(c2, True) + "\x1b[4m"
+                else:
+                    code = fg(gray(0.4))
+                buf.append(code + scaled(word) + RESET)
+                at = wx + ww
+            rows[r] = " " * self.pad(W, row_w * s) + "".join(buf)
+
+        nr = top + total * s + 1
+        if idx + 1 < len(lines) and a_top <= nr < a_bot:
+            text = trunc(lines[idx + 1][1], W - 4)
+            rows[nr] = " " * self.pad(W, wcw(text)) + fg(gray(0.3)) + text + RESET
 
     def draw_lyrics(self, rows, W, H, lyr, pos, dt, a_top, a_bot, a_h, c1, c2):
         lines = lyr.lines
@@ -1610,7 +1883,8 @@ class UI:
 
 
 EPILOG = """\
-inside the app:  press ? for the controls (theme, size, position, font, image mode, timing).
+inside the app:  press ? for the controls (theme, size, position, font, image mode, karaoke, timing).
+                 press K for karaoke mode (one line, highlighted word by word).
                  press r to re-search (local first), R to force lrclib (skips local sources).
 files:           ~/.config/lyrics/config.toml  your saved settings
                  ~/.cache/lyrics/              downloaded lyrics and cover art
@@ -1665,6 +1939,12 @@ def main():
         help="render lyrics as images via the kitty graphics protocol (live: i); needs Pillow",
     )
     ap.add_argument(
+        "--karaoke",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="karaoke mode: one line at a time, highlighted word by word (live: K)",
+    )
+    ap.add_argument(
         "--reset-settings",
         action="store_true",
         help="ignore and clear the saved settings in config.toml",
@@ -1695,6 +1975,7 @@ def main():
     align = args.align or (cfg.get("align") if cfg.get("align") in ALIGNS else "center")
     size = args.size or (cfg.get("size") if cfg.get("size") in range(1, MAX_SIZE + 1) else 1)
     want_image = args.image if args.image is not None else bool(cfg.get("image", False))
+    karaoke = args.karaoke if args.karaoke is not None else bool(cfg.get("karaoke", False))
     cfg_font = cfg.get("font")
     font_spec = args.font or (cfg_font if isinstance(cfg_font, str) and cfg_font else DEFAULT_FONT)
     fps = args.fps or cfg.get("fps", 30)
@@ -1729,6 +2010,7 @@ def main():
         reason,
         gfx,
         font_spec,
+        karaoke,
     )
     ui.save()
 
