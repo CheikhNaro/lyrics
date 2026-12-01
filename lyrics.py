@@ -1418,7 +1418,7 @@ class UI:
                 self.align = ALIGNS[(ALIGNS.index(self.align) + 1) % len(ALIGNS)]
                 self._lyr = None
                 self.toast("Lyrics position: " + self.align)
-            elif key == "K":
+            elif key in ("k", "K"):
                 self.karaoke = not self.karaoke
                 self._lyr = None
                 self._lay = None
@@ -1468,7 +1468,7 @@ class UI:
             ("a", "Move lyrics: centre / left / right", self.align),
             ("+  -", "Make lyrics bigger / smaller", f"{self.size} of {MAX_SIZE}"),
             ("f", "Choose the lyrics font (image mode)", self.current_font()),
-            ("K", "Karaoke mode: one line, word by word", "on" if self.karaoke else "off"),
+            ("k  K", "Karaoke mode: one line, word by word", "on" if self.karaoke else "off"),
             ("i", "Draw lyrics as pictures (smoother, nicer font)", img_now),
             ("[", "Lyrics too late?  Show them sooner", ""),
             ("]", "Lyrics too early?  Show them later", ""),
