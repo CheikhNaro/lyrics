@@ -45,7 +45,7 @@ try:
 except Exception:
     HAVE_MUTAGEN = False
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 APP = "lyrics"
 UA = f"{APP}/{__version__} (terminal lyrics viewer)"
 CACHE_DIR = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache"), APP)
@@ -344,6 +344,215 @@ def build_karaoke(lines: list, bodies: list | None = None) -> list:
         raw = bodies[i] if bodies and i < len(bodies) else ""
         out.append(line_words(t, nxt, text, raw))
     return out
+
+
+# --- karaoke big letters: the 5x7 pixel font from sylla ---------------------
+# Each terminal cell is split 2x2 with quadrant block characters, so one font
+# pixel becomes qx half-columns by qy half-rows.
+
+FONT = {
+    "A": [".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"],
+    "B": ["####.", "#...#", "#...#", "####.", "#...#", "#...#", "####."],
+    "C": [".###.", "#...#", "#....", "#....", "#....", "#...#", ".###."],
+    "D": ["####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####."],
+    "E": ["#####", "#....", "#....", "####.", "#....", "#....", "#####"],
+    "F": ["#####", "#....", "#....", "####.", "#....", "#....", "#...."],
+    "G": [".###.", "#...#", "#....", "#.###", "#...#", "#...#", ".####"],
+    "H": ["#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"],
+    "I": [".###.", "..#..", "..#..", "..#..", "..#..", "..#..", ".###."],
+    "J": ["..###", "...#.", "...#.", "...#.", "...#.", "#..#.", ".##.."],
+    "K": ["#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#"],
+    "L": ["#....", "#....", "#....", "#....", "#....", "#....", "#####"],
+    "M": ["#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#"],
+    "N": ["#...#", "#...#", "##..#", "#.#.#", "#..##", "#...#", "#...#"],
+    "O": [".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."],
+    "P": ["####.", "#...#", "#...#", "####.", "#....", "#....", "#...."],
+    "Q": [".###.", "#...#", "#...#", "#...#", "#.#.#", "#..#.", ".##.#"],
+    "R": ["####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"],
+    "S": [".####", "#....", "#....", ".###.", "....#", "....#", "####."],
+    "T": ["#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."],
+    "U": ["#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."],
+    "V": ["#...#", "#...#", "#...#", "#...#", "#...#", ".#.#.", "..#.."],
+    "W": ["#...#", "#...#", "#...#", "#.#.#", "#.#.#", "#.#.#", ".#.#."],
+    "X": ["#...#", "#...#", ".#.#.", "..#..", ".#.#.", "#...#", "#...#"],
+    "Y": ["#...#", "#...#", ".#.#.", "..#..", "..#..", "..#..", "..#.."],
+    "Z": ["#####", "....#", "...#.", "..#..", ".#...", "#....", "#####"],
+    "0": [".###.", "#...#", "#..##", "#.#.#", "##..#", "#...#", ".###."],
+    "1": ["..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."],
+    "2": [".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####"],
+    "3": ["#####", "...#.", "..#..", "...#.", "....#", "#...#", ".###."],
+    "4": ["...#.", "..##.", ".#.#.", "#..#.", "#####", "...#.", "...#."],
+    "5": ["#####", "#....", "####.", "....#", "....#", "#...#", ".###."],
+    "6": ["..##.", ".#...", "#....", "####.", "#...#", "#...#", ".###."],
+    "7": ["#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#..."],
+    "8": [".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."],
+    "9": [".###.", "#...#", "#...#", ".####", "....#", "...#.", ".##.."],
+    "!": ["..#..", "..#..", "..#..", "..#..", "..#..", ".....", "..#.."],
+    "?": [".###.", "#...#", "....#", "...#.", "..#..", ".....", "..#.."],
+    ".": [".....", ".....", ".....", ".....", ".....", ".....", "..#.."],
+    ",": [".....", ".....", ".....", ".....", ".....", "..#..", ".#..."],
+    "'": ["..#..", "..#..", ".#...", ".....", ".....", ".....", "....."],
+    "-": [".....", ".....", ".....", "#####", ".....", ".....", "....."],
+    " ": [".....", ".....", ".....", ".....", ".....", ".....", "....."],
+}
+FONT["¡"] = FONT["!"][::-1]
+FONT["¿"] = [r[::-1] for r in FONT["?"][::-1]]
+
+BODY_H = 7
+GLYPH_W = 5
+GAP = 1
+ABOVE = 3  # rows above the body: 2 for an accent + 1 empty
+BELOW = 2  # rows below the body, for the cedilla
+GLYPH_H = ABOVE + BODY_H + BELOW
+
+MARKS = {
+    "\u0301": ["...#.", "..#.."],  # acute
+    "\u0300": [".#...", "..#.."],  # grave
+    "\u0302": ["..#..", ".#.#."],  # circumflex
+    "\u0303": [".##.#", "#..#."],  # tilde
+    "\u0308": [".....", ".#.#."],  # diaeresis
+}
+CEDILLA = ["..#..", ".##.."]
+EMPTY = ["....."]
+
+
+def glyph(c: str):
+    """The GLYPH_H rows of `c`, or None when the font can't draw it."""
+    if c in FONT:
+        return EMPTY * ABOVE + FONT[c] + EMPTY * BELOW
+    base, *marks = unicodedata.normalize("NFD", c)
+    if base not in FONT or len(marks) != 1:
+        return None
+    if marks[0] in MARKS:
+        return MARKS[marks[0]] + EMPTY + FONT[base] + EMPTY * BELOW
+    if marks[0] == "\u0327":
+        return EMPTY * ABOVE + FONT[base] + CEDILLA
+    return None
+
+
+def normalize_word(word: str) -> str:
+    """Upper case, keeping the accents the font can draw and dropping the
+    others to their base letter; characters with no glyph are removed."""
+    word = unicodedata.normalize("NFC", word.upper().replace("’", "'").replace("‘", "'"))
+    out = []
+    for c in word:
+        if glyph(c) is None:
+            c = "".join(
+                x for x in unicodedata.normalize("NFD", c) if not unicodedata.combining(x)
+            )
+        out.append("".join(x for x in c if glyph(x) is not None))
+    return "".join(out)
+
+
+def make_sizes(wide: float = 1.5) -> list:
+    """Every size is (half-columns per font pixel, half-rows per font pixel),
+    biggest first."""
+    sizes = []
+    for qy in range(12, 0, -1):
+        qx = max(1, round(2 * wide * qy))
+        if (qx, qy) not in sizes:
+            sizes.append((qx, qy))
+    return sizes
+
+
+def word_width(n_letters: int, qx: int) -> int:
+    return -(-(n_letters * (GLYPH_W + GAP) - GAP) * qx // 2)
+
+
+def art_height(qy: int, glyph_rows: int = GLYPH_H) -> int:
+    return -(-glyph_rows * qy // 2)
+
+
+def rows_needed(text: str):
+    first = 0 if any("#" in "".join(glyph(c)[:ABOVE]) for c in text) else ABOVE
+    last = GLYPH_H if any("#" in "".join(glyph(c)[-BELOW:]) for c in text) else GLYPH_H - BELOW
+    return range(first, last)
+
+
+def pick_size(sizes: list, cols: int, rows: int, ref_letters: int):
+    for qx, qy in sizes:
+        if word_width(ref_letters, qx) <= cols - 2 and art_height(qy) <= rows - 2:
+            return qx, qy
+    return sizes[-1]
+
+
+QUAD = {}
+for _bits, _ch in zip(range(16), " ▗▖▄▝▐▞▟▘▚▌▙▀▜▛█"):
+    QUAD[bool(_bits & 8), bool(_bits & 4), bool(_bits & 2), bool(_bits & 1)] = _ch
+
+
+def letters_per_line(cols: int, qx: int) -> int:
+    return max(1, (2 * (cols - 2) + GAP * qx) // ((GLYPH_W + GAP) * qx))
+
+
+def render_with(text: str, qx: int, qy: int, cols: int, rows: int):
+    per_line = letters_per_line(cols, qx)
+    chunks = [text[i : i + per_line] for i in range(0, len(text), per_line)]
+    glyph_rows = range(GLYPH_H) if len(chunks) == 1 else rows_needed(text)
+    height = len(chunks) * art_height(qy, len(glyph_rows)) + (len(chunks) - 1)
+    if height > rows or word_width(len(chunks[0]), qx) > cols:
+        return None
+    out = []
+    for n, chunk in enumerate(chunks):
+        if n:
+            out.append("")
+        grid = []
+        for r in glyph_rows:
+            bits = ("." * GAP).join(glyph(c)[r] for c in chunk)
+            grid.extend([[b == "#" for b in bits for _ in range(qx)]] * qy)
+        width = len(grid[0]) + len(grid[0]) % 2
+        grid = [row + [False] * (width - len(row)) for row in grid]
+        if len(grid) % 2:
+            grid.append([False] * width)
+        for top, bot in zip(grid[::2], grid[1::2]):
+            out.append(
+                "".join(
+                    QUAD[top[x], top[x + 1], bot[x], bot[x + 1]]
+                    for x in range(0, width, 2)
+                ).rstrip()
+            )
+    return out
+
+
+def render_big(word: str, size, sizes: list, cols: int, rows: int):
+    """Draws `word` at the song size, or smaller if it doesn't fit."""
+    text = normalize_word(word)
+    if not text:
+        return None
+    smaller = sizes[sizes.index(size) :]
+    for s in smaller[:3]:
+        if len(text) <= letters_per_line(cols, s[0]):
+            art = render_with(text, *s, cols, rows)
+            if art:
+                return art
+    for s in smaller:
+        art = render_with(text, *s, cols, rows)
+        if art:
+            return art
+    return None
+
+
+def line_view(tokens: list, idx: int, width: int):
+    """The whole line as (text, is_current_word) segments; keeps a window
+    around the current word when the line is too long. Also returns its width."""
+    if not tokens:
+        return [], 0
+    start, end = 0, len(tokens)
+    while wcw(" ".join(tokens[start:end])) + 2 > width and end - start > 1:
+        if idx - start > end - 1 - idx:
+            start += 1
+        else:
+            end -= 1
+    segs = []
+    for k in range(start, end):
+        tok = trunc(tokens[k], width - 2)
+        if k == idx:
+            segs.append((f" {tok} ", True))
+        else:
+            segs.append((tok, False))
+        if k < end - 1:
+            segs.append((" ", False))
+    return segs, sum(wcw(t) for t, _ in segs)
 
 
 def plain_to_lines(text: str, length: float) -> list:
@@ -926,7 +1135,6 @@ class ImageText:
     def __init__(self, font_info: FontInfo):
         self.fi = font_info
         self.cache = {}
-        self.kcache = {}
         self.next_id = 1000
         self.sig = None
         self.lyr_ref = None
@@ -936,10 +1144,8 @@ class ImageText:
         self.align = "center"
 
     def flush(self) -> str:
-        ids = list(self.cache.values()) + list(self.kcache.values())
-        seq = "".join(f"\x1b_Ga=d,d=I,i={iid},q=2\x1b\\" for iid in ids)
+        seq = "".join(f"\x1b_Ga=d,d=I,i={iid},q=2\x1b\\" for iid in self.cache.values())
         self.cache.clear()
-        self.kcache.clear()
         self.sig = None
         return seq
 
@@ -989,103 +1195,6 @@ class ImageText:
             out.append(f"\x1b_G{head};{c}\x1b\\")
         self.cache[key] = iid
         return iid
-
-    def _karaoke_layout(self, words, font, max_w):
-        """Words placed on rows (index, word, x, width) that fit max_w pixels."""
-        space = int(font.getlength(" "))
-        rows, row, x = [], [], 0
-        for wi, (_, word) in enumerate(words):
-            ww = int(font.getlength(word))
-            gap = space if row else 0
-            if row and x + gap + ww > max_w:
-                rows.append(row)
-                row, x, gap = [], 0, 0
-            row.append((wi, word, x + gap, ww))
-            x += gap + ww
-        if row:
-            rows.append(row)
-        return rows, x
-
-    def draw_karaoke(self, ui, lyr, pos, dt, W, H, a_top, a_bot, c1, c2) -> str:
-        """The current line as a picture: sung words in the accent colour, the
-        word being sung highlighted, the rest grey."""
-        if not lyr.words or not lyr.lines:
-            return ""
-        times = [t for t, _ in lyr.lines]
-        idx = bisect.bisect_right(times, pos) - 1
-        idx = max(0, min(idx, len(lyr.lines) - 1))
-        words = lyr.words[idx] if idx < len(lyr.words) else []
-        if not words:
-            return ""
-        wtimes = [t for t, _ in words]
-        cur = bisect.bisect_right(wtimes, pos) - 1
-
-        cwf, chf = cell_px() or (10.0, 21.0)
-        cw, ch = int(round(cwf)) or 10, int(round(chf)) or 21
-        font_px = int(ch * IMG_SCALE[ui.size - 1])
-        max_w = max(16, int(W * cw * (0.84 if ui.align == "center" else 0.78)))
-        font = ImageFont.truetype(self.fi.path, font_px, index=self.fi.index)
-        rows, width = self._karaoke_layout(words, font, max_w)
-        if not rows:
-            return ""
-        line_h = int(font_px * 1.32)
-        height = max(1, len(rows) * line_h)
-
-        key = (
-            id(lyr),
-            idx,
-            cur,
-            width,
-            height,
-            font_px,
-            max_w,
-            self.fi.path,
-            self.fi.index,
-            tuple(c1),
-            tuple(c2),
-        )
-        out = []
-        iid = self.kcache.get(key)
-        if iid is None:
-            img = Image.new("RGBA", (max(1, width), height), (0, 0, 0, 0))
-            d = ImageDraw.Draw(img)
-            last = max(1, len(words) - 1)
-            for ri, row in enumerate(rows):
-                for wi, word, x, _ in row:
-                    if wi < cur:
-                        col = mix(c1, c2, wi / last)
-                    elif wi == cur:
-                        col = mix(c2, (255, 255, 255), 0.55)
-                    else:
-                        col = gray(0.4)
-                    d.text((x, ri * line_h), word, font=font, fill=col + (255,))
-            buf = io.BytesIO()
-            img.save(buf, "PNG", compress_level=1)
-            b64 = base64.standard_b64encode(buf.getvalue()).decode()
-            iid = self.next_id
-            self.next_id += 1
-            chunks = [b64[k : k + 4096] for k in range(0, len(b64), 4096)] or [""]
-            for n, c in enumerate(chunks):
-                more = 1 if n < len(chunks) - 1 else 0
-                head = f"a=t,f=100,i={iid},q=2,m={more}" if n == 0 else f"m={more}"
-                out.append(f"\x1b_G{head};{c}\x1b\\")
-            self.kcache[key] = iid
-            if len(self.kcache) > 60:
-                for k in list(self.kcache)[: len(self.kcache) - 30]:
-                    old = self.kcache.pop(k)
-                    out.append(f"\x1b_Ga=d,d=I,i={old},q=2\x1b\\")
-
-        area_top, area_bot = a_top * ch, a_bot * ch
-        ax = max(0, (W * cw - width) // 2)
-        ay = int((area_top + area_bot - height) / 2)
-        ay = max(area_top, min(ay, max(area_top, area_bot - height)))
-        row_i, yo = divmod(ay, ch)
-        col, xo = divmod(ax, cw)
-        out.append(
-            f"\x1b[{row_i + 1};{col + 1}H\x1b_Ga=p,i={iid},p=1,"
-            f"x=0,y=0,w={width},h={height},X={xo},Y={yo},z=0,C=1,q=2\x1b\\"
-        )
-        return "".join(out)
 
     def draw(self, ui, lyr, pos, dt, W, H, a_top, a_bot, c1, c2) -> str:
         out = []
@@ -1243,6 +1352,10 @@ class UI:
             wanted = font_spec.split(":")[0]
             self.toast(f"Image mode · font '{wanted}' not found, using {img.fi.family} (f to choose)", 7)
         self._img_cleanup = False
+        self._img_before_k = self.want_image
+        if self.karaoke and self.mode == "image":
+            self.mode = "text"
+            self._img_cleanup = True
         names = [t[0] for t in THEMES]
         self.theme_i = names.index(theme) if theme in names else 0
         self.offset = offset
@@ -1422,9 +1535,21 @@ class UI:
                 self.karaoke = not self.karaoke
                 self._lyr = None
                 self._lay = None
-                self.toast("Karaoke mode " + ("on · word by word" if self.karaoke else "off"))
+                if self.karaoke:
+                    self._img_before_k = self.want_image
+                    if self.mode == "image":
+                        self.mode, self._img_cleanup = "text", True
+                    self.toast("Karaoke on · image mode paused · big word, word by word", 4)
+                else:
+                    if self._img_before_k and self.img:
+                        self.mode = "image"
+                        self.toast("Karaoke off · image mode back on")
+                    else:
+                        self.toast("Karaoke off")
             elif key == "i":
-                if self.mode == "image":
+                if self.karaoke:
+                    self.toast("Image mode is paused in karaoke mode (press K first)")
+                elif self.mode == "image":
                     self.mode, self._img_cleanup, self._lyr = "text", True, None
                     self.want_image = False
                     self.toast("Image mode off")
@@ -1468,7 +1593,7 @@ class UI:
             ("a", "Move lyrics: centre / left / right", self.align),
             ("+  -", "Make lyrics bigger / smaller", f"{self.size} of {MAX_SIZE}"),
             ("f", "Choose the lyrics font (image mode)", self.current_font()),
-            ("k  K", "Karaoke mode: one line, word by word", "on" if self.karaoke else "off"),
+            ("k  K", "Karaoke: big word, word by word (image off)", "on" if self.karaoke else "off"),
             ("i", "Draw lyrics as pictures (smoother, nicer font)", img_now),
             ("[", "Lyrics too late?  Show them sooner", ""),
             ("]", "Lyrics too early?  Show them later", ""),
@@ -1636,17 +1761,9 @@ class UI:
             drawing = True
             used_img = False
             if self.karaoke:
-                if self.mode == "image" and self.img:
-                    try:
-                        img_seq = self.img.draw_karaoke(
-                            self, lyr, pos, dt, W, H, a_top, a_bot, c1, c2
-                        )
-                        used_img = bool(img_seq)
-                    except Exception as e:
-                        self.mode, self._img_cleanup, self._lyr = "text", True, None
-                        self.toast(f"image mode failed ({type(e).__name__}: {e})", 8)
-                if not used_img:
-                    self.draw_karaoke(rows, W, H, lyr, pos, dt, a_top, a_bot, a_h, c1, c2)
+                # Karaoke always uses the big block letters (sylla-style) and
+                # ignores image mode, which is paused while karaoke is on.
+                self.draw_karaoke(rows, W, H, lyr, pos, dt, a_top, a_bot, a_h, c1, c2)
             elif self.mode == "image" and self.img:
                 try:
                     img_seq = self.img.draw(self, lyr, pos, dt, W, H, a_top, a_bot, c1, c2)
@@ -1724,8 +1841,8 @@ class UI:
         return "".join(out)
 
     def draw_karaoke(self, rows, W, H, lyr, pos, dt, a_top, a_bot, a_h, c1, c2):
-        """Karaoke view: the current line only, with sung words in the accent
-        colour, the current word highlighted and the rest dimmed."""
+        """sylla-style karaoke: the current word in giant pixel letters, with
+        the whole line underneath and the current word highlighted."""
         lines = lyr.lines
         if not lines:
             return
@@ -1733,61 +1850,45 @@ class UI:
         idx = bisect.bisect_right(times, pos) - 1
         idx = max(0, min(idx, len(lines) - 1))
         words = lyr.words[idx] if lyr.words and idx < len(lyr.words) else []
-        s = self.size if self.proto else 1
         if not words:
             text = trunc(lines[idx][1], W - 4)
             r = a_top + a_h // 2
             if a_top <= r < a_bot:
                 rows[r] = " " * self.pad(W, wcw(text)) + fg(gray(0.6)) + text + RESET
             return
+
         wtimes = [t for t, _ in words]
-        cur = bisect.bisect_right(wtimes, pos) - 1
-        avail = W - 4 if self.align == "center" else W - 2 * max(4, W // 14)
-        wrapw = max(6, avail // s if s > 1 else avail)
-        placed, row, x = [], [], 0
-        for wi, (_, word) in enumerate(words):
-            ww = wcw(word)
-            gap = 1 if row else 0
-            if row and x + gap + ww > wrapw:
-                placed.append(row)
-                row, x, gap = [], 0, 0
-            row.append((wi, word, x + gap, ww))
-            x += gap + ww
-        if row:
-            placed.append(row)
-        last = max(1, len(words) - 1)
-        total = len(placed)
-        center = a_top + (a_h - 1) / 2.0
-        top = int(round(center - (total * s - 1) / 2.0))
+        widx = bisect.bisect_right(wtimes, pos) - 1
+        tokens = [w for _, w in words]
+        big = words[widx][1] if widx >= 0 else ""
+        if widx < 0:
+            widx = -1  # before the first word: show the line, nothing highlighted
 
-        def scaled(text):
-            if s <= 1:
-                return text
-            return "".join(f"\x1b]66;s={s};{ch}\x07" for ch in text)
+        reserved = 2  # the line under the big word
+        usable = max(1, a_h - reserved)
+        sizes = make_sizes(1.5)
+        ref = (14, 9, 6)[max(0, min(2, self.size - 1))]
+        size = pick_size(sizes, W, usable, ref)
+        art = render_big(big, size, sizes, W, usable) if big else None
+        if art is None and big:
+            art = [trunc(big, W)]
+        art = art or []
+        top = a_top + max(0, (usable - len(art)) // 2)
+        width = max((wcw(line) for line in art), default=0)
+        left = max(0, (W - width) // 2)
+        for i, line in enumerate(art[:usable]):
+            rows[top + i] = " " * left + fg(c2, True) + line + RESET
 
-        for ri, row in enumerate(placed):
-            r = top + ri * s
-            if r < a_top or r + s > a_bot:
-                continue
-            row_w = row[-1][2] + row[-1][3]
-            buf, at = [], 0
-            for wi, word, wx, ww in row:
-                if wx > at:
-                    buf.append(scaled(" " * (wx - at)))
-                if wi < cur:
-                    code = fg(mix(c1, c2, wi / last))
-                elif wi == cur:
-                    code = fg(c2, True) + "\x1b[4m"
+        segs, lw = line_view(tokens, widx, W - 4)
+        line_row = a_top + usable
+        if line_row < a_bot:
+            buf = []
+            for text, current in segs:
+                if current:
+                    buf.append(fg(c2, True) + "\x1b[7m" + text + RESET)
                 else:
-                    code = fg(gray(0.4))
-                buf.append(code + scaled(word) + RESET)
-                at = wx + ww
-            rows[r] = " " * self.pad(W, row_w * s) + "".join(buf)
-
-        nr = top + total * s + 1
-        if idx + 1 < len(lines) and a_top <= nr < a_bot:
-            text = trunc(lines[idx + 1][1], W - 4)
-            rows[nr] = " " * self.pad(W, wcw(text)) + fg(gray(0.3)) + text + RESET
+                    buf.append("\x1b[2m" + text + RESET)
+            rows[line_row] = " " * max(0, (W - lw) // 2) + "".join(buf)
 
     def draw_lyrics(self, rows, W, H, lyr, pos, dt, a_top, a_bot, a_h, c1, c2):
         lines = lyr.lines

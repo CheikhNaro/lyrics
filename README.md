@@ -25,18 +25,22 @@ chmod +x install.sh
 
 ## 🎤 Karaoke mode
 
-Press **`K`** while it runs (or start with `--karaoke`). Instead of the scrolling
-lyrics, you get one line at a time with the words highlighted as they are sung:
+Press **`k`** (or **`K`**) while it runs, or start with `--karaoke`. The scrolling
+lyrics are replaced by a sylla-style karaoke screen:
 
-- words already sung take the theme colour,
-- the current word is highlighted and underlined,
-- the rest of the line stays dimmed, with the next line below it.
+- the word being sung is drawn in **giant pixel letters** (quadrant blocks),
+- the whole line sits underneath, with the current word highlighted,
+- words already sung are dimmed out, and the line window follows the voice.
+
+Image mode is automatically paused while karaoke is on (the big letters are drawn
+directly in the terminal, so nothing gets cut off); press `i` and you will be
+asked to leave karaoke first, or press `k` again to go back to image mode.
 
 It uses the exact per-word timing when the `.lrc` has enhanced `<mm:ss>` tags;
-otherwise the words are spread across the line by syllables, so it still works
-with ordinary synced lyrics. In image mode the line is drawn with your chosen
-font (press `i` to toggle image mode, `K` to toggle karaoke).
+otherwise the words are spread across the line by syllables, so it also works with
+ordinary synced lyrics.
 
 Other keys: `?` shows all controls, `t` theme, `a` alignment, `+`/`-` size,
 `f` font, `[`/`]` shift the timing, `0` reset it, `q` quit.
+
 
